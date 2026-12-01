@@ -29,7 +29,7 @@ class TProcess(mp.Process):
         kwargs = kwargs or {}
         # NOTE: Forcing group to be None since BaseProcess asserts it to be None.
         super(TProcess, self).__init__(group=None, target=target, name=name, args=args, kwargs=kwargs)
-        self.queue = logutil.mp_queue
+        self.queue = logutil.start_listener()
 
     def run(self):
         logutil.setup_logging(queue=self.queue)
@@ -52,3 +52,11 @@ class TPool(mp.pool.Pool):
             initializer=initializer,
             initargs=(registry._sources, registry._default_source),
         )
+
+    def join(self):
+        super(TPool, self).join()
+        logutil.stop_listener()
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        super(TPool, self).__exit__(exc_type, exc_value, traceback)
+        self.join()

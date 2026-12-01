@@ -18,8 +18,10 @@ import yaml
 from mwcp.config import settings
 
 # Queue used to send over log messages from child to main process.
-# (See mwcp.utils.multi_proc for its use.)
-mp_queue = mp.Queue()
+# Created only when multiprocessing logging is started.
+mp_queue = None
+_listener_thread = None
+_listener_lock = threading.Lock()
 
 
 class LevelCharFilter(logging.Filter):
@@ -173,20 +175,49 @@ class ListHandler(logging.Handler):
 
 
 def start_listener():
-    """Start the listener thread for multi-process logging."""
+    """Start the listener thread and queue for multi-process logging."""
+    global mp_queue, _listener_thread
+
     if mp.current_process().name != "MainProcess":
-        return
+        return None
 
-    def _mp_log_listener(log_queue):
-        while True:
-            record = log_queue.get()
-            _logger = logging.getLogger(record.name)
-            if _logger.isEnabledFor(record.levelno):
-                _logger.handle(record)
+    with _listener_lock:
+        if _listener_thread:
+            return mp_queue
 
-    listener_thread = threading.Thread(target=_mp_log_listener, args=(mp_queue,))
-    listener_thread.daemon = True
-    listener_thread.start()
+        mp_queue = mp.Queue()
+
+        def _mp_log_listener(log_queue):
+            while True:
+                record = log_queue.get()
+                if record is None:
+                    break
+                _logger = logging.getLogger(record.name)
+                if _logger.isEnabledFor(record.levelno):
+                    _logger.handle(record)
+
+        _listener_thread = threading.Thread(target=_mp_log_listener, args=(mp_queue,))
+        _listener_thread.daemon = True
+        _listener_thread.start()
+        return mp_queue
+
+
+def stop_listener():
+    """Stop the listener and close its queue after multiprocessing work finishes."""
+    global mp_queue, _listener_thread
+
+    with _listener_lock:
+        if not _listener_thread:
+            return
+
+        queue = mp_queue
+        listener_thread = _listener_thread
+        queue.put(None)
+        listener_thread.join()
+        queue.close()
+        queue.join_thread()
+        mp_queue = None
+        _listener_thread = None
 
 
 def setup_logging(default_level=logging.INFO, queue=None):
@@ -218,5 +249,3 @@ def setup_logging(default_level=logging.INFO, queue=None):
             logging.basicConfig()
             logging.root.setLevel(default_level)
 
-        # Startup queue listener if we are in the main process.
-        start_listener()
